@@ -1,0 +1,11 @@
+**/node_modules/
+**/target/
+**/dist/
+**/.env
+**/.env.local
+**/uploads/
+*.log
+*.pid
+.idea/
+.vscode/
+.DS_Store
