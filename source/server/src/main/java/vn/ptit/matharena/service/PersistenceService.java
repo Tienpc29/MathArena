@@ -19,6 +19,8 @@ public class PersistenceService {
 
     private static final Set<String> DIFFICULTIES = Set.of("DE", "TRUNG_BINH", "KHO");
     private static final Set<String> QUESTION_STATUSES = Set.of("DANG_DUNG", "TAM_AN");
+    private static final Set<String> USER_STATUSES = Set.of("HOAT_DONG", "KHOA");
+    private static final Set<String> ROLES = Set.of("USER", "ADMIN");
     private static final Set<Integer> PAGE_SIZES = Set.of(0, 10, 25, 50, 100);
     private static final java.util.regex.Pattern PURE_EXPRESSION =
             java.util.regex.Pattern.compile("[0-9+\\-*/×÷−().=?\\s]+");
@@ -193,14 +195,68 @@ public class PersistenceService {
         throw new ApiException(501, "Chưa triển khai: PersistenceService.tournaments (TV4).");
     }
 
-    // TODO(TV4): triển khai adminUsers.
     public Map<String,Object> adminUsers(int page,int size,Long id,String role,String status,String search) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.adminUsers (TV4).");
+        if (page < 0) throw ApiException.bad("Trang phải bắt đầu từ 0.");
+        if (!PAGE_SIZES.contains(size)) throw ApiException.bad("Kích thước trang chỉ có thể là 0, 10, 25, 50 hoặc 100.");
+        if ((long) page * size > Integer.MAX_VALUE) throw ApiException.bad("Số trang quá lớn.");
+
+        StringBuilder where = new StringBuilder(" where 1=1");
+        Map<String,Object> params = new HashMap<>();
+        if (id != null) {
+            where.append(" and u.id = :id");
+            params.put("id", id);
+        }
+        if (role != null && !role.isBlank()) {
+            if (!ROLES.contains(role)) throw ApiException.bad("Vai trò không hợp lệ.");
+            where.append(" and u.role = :role");
+            params.put("role", role);
+        }
+        if (status != null && !status.isBlank()) {
+            if (!USER_STATUSES.contains(status)) throw ApiException.bad("Trạng thái tài khoản không hợp lệ.");
+            where.append(" and u.status = :status");
+            params.put("status", status);
+        }
+        if (search != null && !search.isBlank()) {
+            String escaped = search.trim().toLowerCase()
+                    .replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            where.append(" and (lower(u.username) like :search escape '!'")
+                 .append(" or lower(u.displayName) like :search escape '!')");
+            params.put("search", "%" + escaped + "%");
+        }
+
+        TypedQuery<Long> countQuery = em.createQuery("select count(u) from User u" + where, Long.class);
+        TypedQuery<User> listQuery = em.createQuery(
+                "select u from User u" + where + " order by u.id asc", User.class);
+        for (Map.Entry<String,Object> p : params.entrySet()) {
+            countQuery.setParameter(p.getKey(), p.getValue());
+            listQuery.setParameter(p.getKey(), p.getValue());
+        }
+        if (size > 0) {
+            listQuery.setFirstResult(page * size);
+            listQuery.setMaxResults(size);
+        }
+
+        List<Map<String,Object>> items = new ArrayList<>();
+        for (User u : listQuery.getResultList()) items.add(Views.self(u));
+        long total = countQuery.getSingleResult();
+        int totalPages = size == 0 ? 1 : (int) ((total + size - 1) / size);
+        return Views.map("items", items, "page", page, "size", size,
+                "totalElements", total, "totalPages", totalPages);
     }
 
-    // TODO(TV4): triển khai userStatus.
     public void userStatus(long id,String status,long admin) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.userStatus (TV4).");
+        if (status == null || !USER_STATUSES.contains(status)) {
+            throw ApiException.bad("Trạng thái tài khoản không hợp lệ.");
+        }
+        if (id == admin) throw ApiException.bad("Không thể đổi trạng thái của chính mình.");
+        User u = em.find(User.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (u == null) throw ApiException.missing();
+        if ("ADMIN".equals(u.role)) throw ApiException.bad("Không thể khóa hoặc mở khóa tài khoản quản trị.");
+        if (status.equals(u.status)) return;
+        u.status = status;
+        // Khóa tài khoản thì vô hiệu hóa JWT và vé WebSocket đang có.
+        if ("KHOA".equals(status)) u.authVersion++;
+        u.updatedAt = Instant.now();
     }
 
     public Map<String,Object> adminQuestions(int page,int size,Long id,String difficulty,String status,String search) {
@@ -331,9 +387,38 @@ public class PersistenceService {
         return expression.isEmpty() ? null : expression;
     }
 
-    // TODO(TV4): triển khai adminStats.
     public Map<String,Object> adminStats() {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.adminStats (TV4).");
+        Map<String,Object> users = Views.map(
+                "players", count("select count(u) from User u where u.role = 'USER'"),
+                "admins", count("select count(u) from User u where u.role = 'ADMIN'"),
+                "active", count("select count(u) from User u where u.status = 'HOAT_DONG'"),
+                "locked", count("select count(u) from User u where u.status = 'KHOA'"));
+        Map<String,Object> questions = Views.map(
+                "total", count("select count(q) from Question q"),
+                "active", count("select count(q) from Question q where q.status = 'DANG_DUNG'"),
+                "hidden", count("select count(q) from Question q where q.status = 'TAM_AN'"),
+                "easy", count("select count(q) from Question q where q.difficulty = 'DE'"),
+                "medium", count("select count(q) from Question q where q.difficulty = 'TRUNG_BINH'"),
+                "hard", count("select count(q) from Question q where q.difficulty = 'KHO'"));
+        return Views.map("users", users, "questions", questions,
+                "matches", countByStatus("tran_dau"),
+                "tournaments", countByStatus("giai_dau"));
+    }
+
+    private long count(String jpql) {
+        return em.createQuery(jpql, Long.class).getSingleResult();
+    }
+
+    /** Đếm số dòng theo cột trang_thai; tên bảng là hằng số trong code, không lấy từ người dùng. */
+    private Map<String,Long> countByStatus(String table) {
+        List<?> rows = em.createNativeQuery(
+                "select trang_thai, count(*) from " + table + " group by trang_thai").getResultList();
+        Map<String,Long> result = new LinkedHashMap<>();
+        for (Object row : rows) {
+            Object[] cells = (Object[]) row;
+            result.put(String.valueOf(cells[0]), ((Number) cells[1]).longValue());
+        }
+        return result;
     }
 
 }
