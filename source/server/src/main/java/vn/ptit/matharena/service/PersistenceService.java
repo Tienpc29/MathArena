@@ -17,6 +17,12 @@ public class PersistenceService {
     @PersistenceContext private EntityManager em;
     public record CreatedMatch(Match match, List<MatchQuestion> questions) {}
 
+    private static final Set<String> DIFFICULTIES = Set.of("DE", "TRUNG_BINH", "KHO");
+    private static final Set<String> QUESTION_STATUSES = Set.of("DANG_DUNG", "TAM_AN");
+    private static final Set<Integer> PAGE_SIZES = Set.of(0, 10, 25, 50, 100);
+    private static final java.util.regex.Pattern PURE_EXPRESSION =
+            java.util.regex.Pattern.compile("[0-9+\\-*/×÷−().=?\\s]+");
+
     // TODO(TV1): triển khai user.
     public User user(long id) {
         throw new ApiException(501, "Chưa triển khai: PersistenceService.user (TV1).");
@@ -197,19 +203,132 @@ public class PersistenceService {
         throw new ApiException(501, "Chưa triển khai: PersistenceService.userStatus (TV4).");
     }
 
-    // TODO(TV4): triển khai adminQuestions.
     public Map<String,Object> adminQuestions(int page,int size,Long id,String difficulty,String status,String search) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.adminQuestions (TV4).");
+        if (page < 0) throw ApiException.bad("Trang phải bắt đầu từ 0.");
+        if (!PAGE_SIZES.contains(size)) throw ApiException.bad("Kích thước trang chỉ có thể là 0, 10, 25, 50 hoặc 100.");
+        if ((long) page * size > Integer.MAX_VALUE) throw ApiException.bad("Số trang quá lớn.");
+
+        StringBuilder where = new StringBuilder(" where 1=1");
+        Map<String,Object> params = new HashMap<>();
+        if (id != null) {
+            where.append(" and q.id = :id");
+            params.put("id", id);
+        }
+        if (difficulty != null && !difficulty.isBlank()) {
+            if (!DIFFICULTIES.contains(difficulty)) throw ApiException.bad("Độ khó không hợp lệ.");
+            where.append(" and q.difficulty = :difficulty");
+            params.put("difficulty", difficulty);
+        }
+        if (status != null && !status.isBlank()) {
+            if (!QUESTION_STATUSES.contains(status)) throw ApiException.bad("Trạng thái câu hỏi không hợp lệ.");
+            where.append(" and q.status = :status");
+            params.put("status", status);
+        }
+        if (search != null && !search.isBlank()) {
+            String escaped = search.trim().toLowerCase()
+                    .replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            where.append(" and lower(q.content) like :search escape '!'");
+            params.put("search", "%" + escaped + "%");
+        }
+
+        TypedQuery<Long> countQuery = em.createQuery("select count(q) from Question q" + where, Long.class);
+        TypedQuery<Question> listQuery = em.createQuery(
+                "select q from Question q" + where + " order by q.id desc", Question.class);
+        for (Map.Entry<String,Object> p : params.entrySet()) {
+            countQuery.setParameter(p.getKey(), p.getValue());
+            listQuery.setParameter(p.getKey(), p.getValue());
+        }
+        if (size > 0) {
+            listQuery.setFirstResult(page * size);
+            listQuery.setMaxResults(size);
+        }
+
+        List<Map<String,Object>> items = new ArrayList<>();
+        for (Question q : listQuery.getResultList()) items.add(Views.adminQuestion(q));
+        long total = countQuery.getSingleResult();
+        int totalPages = size == 0 ? 1 : (int) ((total + size - 1) / size);
+        return Views.map("items", items, "page", page, "size", size,
+                "totalElements", total, "totalPages", totalPages);
     }
 
-    // TODO(TV4): triển khai saveQuestion.
     public Question saveQuestion(Long id,Question input) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.saveQuestion (TV4).");
+        if (input == null) throw ApiException.bad("Thiếu dữ liệu câu hỏi.");
+        String content = input.content == null ? "" : input.content.trim();
+        if (content.isEmpty()) throw ApiException.bad("Nội dung câu hỏi không được để trống.");
+        String explanation = input.explanation == null ? "" : input.explanation.trim();
+        if (explanation.isEmpty()) throw ApiException.bad("Lời giải không được để trống.");
+
+        int[] options = {input.optionA, input.optionB, input.optionC, input.optionD};
+        if (Arrays.stream(options).distinct().count() != 4) {
+            throw ApiException.bad("Bốn lựa chọn phải là bốn số nguyên khác nhau.");
+        }
+        if (input.correctOption == null || input.correctOption.length() != 1
+                || "ABCD".indexOf(input.correctOption) < 0) {
+            throw ApiException.bad("Đáp án đúng phải là A, B, C hoặc D.");
+        }
+        int correctIndex = "ABCD".indexOf(input.correctOption);
+        if (input.difficulty == null || !DIFFICULTIES.contains(input.difficulty)) {
+            throw ApiException.bad("Độ khó không hợp lệ.");
+        }
+        String status = input.status == null || input.status.isBlank() ? null : input.status;
+        if (status != null && !QUESTION_STATUSES.contains(status)) {
+            throw ApiException.bad("Trạng thái câu hỏi không hợp lệ.");
+        }
+
+        // Nội dung là biểu thức thuần (ví dụ "12 + 5 × 3 = ?") thì đáp án đúng phải khớp giá trị biểu thức.
+        String expression = expressionOf(content);
+        if (expression != null) {
+            int value = MathExpression.evaluate(expression);
+            if (options[correctIndex] != value) {
+                throw ApiException.bad("Đáp án đúng không khớp: biểu thức có giá trị " + value + ".");
+            }
+        }
+
+        Instant now = Instant.now();
+        Question q;
+        if (id == null) {
+            q = new Question();
+            q.createdAt = now;
+            q.status = "DANG_DUNG";
+        } else {
+            q = em.find(Question.class, id);
+            if (q == null) throw ApiException.missing();
+        }
+        q.content = content;
+        q.optionA = input.optionA;
+        q.optionB = input.optionB;
+        q.optionC = input.optionC;
+        q.optionD = input.optionD;
+        q.correctOption = input.correctOption;
+        q.difficulty = input.difficulty;
+        q.explanation = explanation;
+        if (status != null) q.status = status;
+        q.updatedAt = now;
+        if (id == null) em.persist(q);
+        return q;
     }
 
-    // TODO(TV4): triển khai hideQuestion.
     public void hideQuestion(long id) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.hideQuestion (TV4).");
+        Question q = em.find(Question.class, id);
+        if (q == null) throw ApiException.missing();
+        if (!"TAM_AN".equals(q.status)) {
+            q.status = "TAM_AN";
+            q.updatedAt = Instant.now();
+        }
+    }
+
+    /** Nạp ngân hàng câu hỏi ban đầu; chỉ chạy khi bảng cau_hoi đang rỗng. */
+    public int seedQuestions(List<Question> questions) {
+        Long existing = em.createQuery("select count(q) from Question q", Long.class).getSingleResult();
+        if (existing > 0) return 0;
+        for (Question q : questions) saveQuestion(null, q);
+        return questions.size();
+    }
+
+    private static String expressionOf(String content) {
+        if (!PURE_EXPRESSION.matcher(content).matches()) return null;
+        String expression = content.replaceAll("[=?\\s]+$", "");
+        return expression.isEmpty() ? null : expression;
     }
 
     // TODO(TV4): triển khai adminStats.
