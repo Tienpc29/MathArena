@@ -13,3 +13,13 @@ nav { display: flex; flex-wrap: wrap; gap: 10px; margin: 26px 0; }
 .muted { color: #61666d; } .panel .muted { margin-top: 0; }
 li { margin: 8px 0; }
 @media (max-width: 640px) { .shell { margin: 24px auto; } header { align-items: flex-start; flex-direction: column; } }
+.error { color: #b3261e; margin: 8px 0; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 14px 0; }
+.grid .wide { grid-column: 1 / -1; }
+.grid label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+input, select { font: inherit; padding: 8px 10px; border: 1px solid #d9dde2; border-radius: 8px; background: #fff; color: #202124; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e1e4e8; vertical-align: top; }
+td.actions { white-space: nowrap; display: flex; gap: 6px; }
