@@ -22,6 +22,9 @@ public class PersistenceService {
     private static final Set<String> USER_STATUSES = Set.of("HOAT_DONG", "KHOA");
     private static final Set<String> ROLES = Set.of("USER", "ADMIN");
     private static final Set<Integer> PAGE_SIZES = Set.of(0, 10, 25, 50, 100);
+    private static final int MAX_SEARCH_LENGTH = 120;
+    private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     private static final java.util.regex.Pattern PURE_EXPRESSION =
             java.util.regex.Pattern.compile("[0-9+\\-*/×÷−().=?\\s]+");
 
@@ -140,66 +143,234 @@ public class PersistenceService {
         throw new ApiException(501, "Chưa triển khai: PersistenceService.matchDetail (TV2).");
     }
 
-    // TODO(TV4): triển khai createTournament.
+    // ---------------------------------------------------------------------
+    // TV4: giải đấu
+    // ---------------------------------------------------------------------
+
     public Tournament createTournament(long owner,String name,int capacity,Instant now) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.createTournament (TV4).");
+        activePlayer(owner);
+        String clean = name == null ? "" : name.trim();
+        if (clean.isEmpty()) throw ApiException.bad("Tên giải không được để trống.");
+        if (clean.length() > 120) throw ApiException.bad("Tên giải tối đa 120 ký tự.");
+        if (capacity != 4 && capacity != 8) throw ApiException.bad("Giải đấu chỉ có 4 hoặc 8 người.");
+        Tournament t = new Tournament();
+        t.code = newTournamentCode();
+        t.name = clean;
+        t.ownerId = owner;
+        t.capacity = capacity;
+        t.status = "CHO";
+        t.createdAt = now;
+        em.persist(t);
+        return t;
     }
 
-    // TODO(TV4): triển khai tournament.
     public Tournament tournament(long id) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.tournament (TV4).");
+        Tournament t = em.find(Tournament.class, id);
+        if (t == null) throw ApiException.missing();
+        return t;
     }
 
-    // TODO(TV4): triển khai joinTournament.
     public Tournament joinTournament(long userId,String code,Instant now) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.joinTournament (TV4).");
+        activePlayer(userId);
+        String normalized = code == null ? "" : code.trim().toUpperCase();
+        if (normalized.isEmpty()) throw ApiException.bad("Vui lòng nhập mã giải đấu.");
+        List<Tournament> found = em.createQuery("select t from Tournament t where t.code = :code", Tournament.class)
+                .setParameter("code", normalized)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .getResultList();
+        if (found.isEmpty()) throw new ApiException(404, "Không tìm thấy giải đấu với mã này.");
+        Tournament t = found.get(0);
+        if (!"CHO".equals(t.status)) throw new ApiException(409, "Giải đã bắt đầu hoặc đã kết thúc.");
+        if (findMember(t.id, userId) != null) throw new ApiException(409, "Bạn đã đăng ký giải này.");
+        long members = em.createQuery("select count(m) from TournamentMember m where m.tournamentId = :id", Long.class)
+                .setParameter("id", t.id).getSingleResult();
+        if (members >= t.capacity) throw new ApiException(409, "Giải đã đủ người.");
+        Number maxOrder = em.createQuery(
+                "select coalesce(max(m.registrationOrder), 0) from TournamentMember m where m.tournamentId = :id", Number.class)
+                .setParameter("id", t.id).getSingleResult();
+        TournamentMember m = new TournamentMember();
+        m.tournamentId = t.id;
+        m.userId = userId;
+        m.registrationOrder = maxOrder.intValue() + 1;
+        m.status = "DANG_KY";
+        m.joinedAt = now;
+        em.persist(m);
+        return t;
     }
 
-    // TODO(TV4): triển khai tournamentMembers.
     public List<TournamentMember> tournamentMembers(long id) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.tournamentMembers (TV4).");
+        return em.createQuery("select m from TournamentMember m where m.tournamentId = :id order by m.registrationOrder",
+                TournamentMember.class).setParameter("id", id).getResultList();
     }
 
-    // TODO(TV4): triển khai cancelTournament.
+    /** Hủy giải đang chờ: xóa đăng ký rồi xóa giải. Trả về người cần nhận thông báo (chủ giải và thành viên). */
     public List<Long> cancelTournament(long id,long owner) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.cancelTournament (TV4).");
+        Tournament t = lockTournament(id);
+        activePlayer(owner);
+        if (t.ownerId != owner) throw new ApiException(403, "Chỉ chủ giải mới được hủy giải.");
+        requireWaiting(t);
+        List<TournamentMember> members = tournamentMembers(id);
+        LinkedHashSet<Long> recipients = new LinkedHashSet<>();
+        recipients.add(t.ownerId);
+        for (TournamentMember m : members) recipients.add(m.userId);
+        for (TournamentMember m : members) em.remove(m);
+        em.flush();
+        em.remove(t);
+        return new ArrayList<>(recipients);
     }
 
-    // TODO(TV4): triển khai leaveTournament.
     public void leaveTournament(long id,long user) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.leaveTournament (TV4).");
+        Tournament t = lockTournament(id);
+        activePlayer(user);
+        if (t.ownerId == user) throw ApiException.bad("Chủ giải phải dùng chức năng hủy giải.");
+        requireWaiting(t);
+        TournamentMember m = findMember(id, user);
+        if (m == null) throw ApiException.bad("Bạn chưa đăng ký giải này.");
+        em.remove(m);
     }
 
-    // TODO(TV4): triển khai startTournament.
     public void startTournament(long id,long owner,Instant now) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.startTournament (TV4).");
+        Tournament t = lockTournament(id);
+        activePlayer(owner);
+        if (t.ownerId != owner) throw new ApiException(403, "Chỉ chủ giải mới được bắt đầu giải.");
+        requireWaiting(t);
+        List<TournamentMember> members = tournamentMembers(id);
+        if (members.size() != t.capacity) {
+            throw new ApiException(409, "Giải chưa đủ " + t.capacity + " người (hiện có " + members.size() + ").");
+        }
+        for (TournamentMember m : members) {
+            User u = em.find(User.class, m.userId);
+            if (u == null || !"HOAT_DONG".equals(u.status)) {
+                throw new ApiException(409, "Có thành viên không còn hoạt động, không thể bắt đầu giải.");
+            }
+        }
+        // Vòng 1 ghép cặp theo thứ tự đăng ký; các vòng sau tạo sẵn nhánh trống.
+        int rounds = t.capacity == 4 ? 2 : 3;
+        for (int round = 1; round <= rounds; round++) {
+            int pairs = t.capacity >> round;
+            for (int position = 1; position <= pairs; position++) {
+                Bracket b = new Bracket();
+                b.tournamentId = id;
+                b.round = round;
+                b.position = position;
+                b.status = "CHO";
+                if (round == 1) {
+                    b.playerOne = members.get((position - 1) * 2).userId;
+                    b.playerTwo = members.get((position - 1) * 2 + 1).userId;
+                }
+                em.persist(b);
+            }
+        }
+        for (TournamentMember m : members) m.status = "DANG_DAU";
+        t.status = "DANG_DAU";
+        t.startedAt = now;
     }
 
-    // TODO(TV4): triển khai readyBrackets.
+    /** Các cặp đã đủ hai người, đang chờ bắt đầu (hoặc chờ đấu lại) của những giải đang diễn ra. */
     public List<Bracket> readyBrackets() {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.readyBrackets (TV4).");
+        return em.createQuery("select b from Bracket b where b.status in ('CHO','CHO_DAU_LAI') "
+                + "and b.playerOne is not null and b.playerTwo is not null "
+                + "and b.tournamentId in (select t.id from Tournament t where t.status = 'DANG_DAU') "
+                + "order by b.tournamentId, b.round, b.position", Bracket.class).getResultList();
     }
 
-    // TODO(TV4): triển khai tournamentView.
     public Map<String,Object> tournamentView(long id) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.tournamentView (TV4).");
+        Tournament t = tournament(id);
+        List<Map<String,Object>> members = new ArrayList<>();
+        for (TournamentMember m : tournamentMembers(id)) {
+            User u = em.find(User.class, m.userId);
+            members.add(Views.map("userId", m.userId, "displayName", u == null ? null : u.displayName,
+                    "avatar", u == null ? null : u.avatar, "rating", u == null ? 0 : u.rating,
+                    "order", m.registrationOrder, "status", m.status));
+        }
+        List<Map<String,Object>> brackets = new ArrayList<>();
+        for (Bracket b : em.createQuery("select b from Bracket b where b.tournamentId = :id order by b.round, b.position",
+                Bracket.class).setParameter("id", id).getResultList()) {
+            brackets.add(Views.map("id", b.id, "round", b.round, "position", b.position,
+                    "playerOne", b.playerOne, "playerTwo", b.playerTwo, "winnerId", b.winnerId, "status", b.status));
+        }
+        Map<String,Object> champion = null;
+        if (t.championId != null) {
+            User u = em.find(User.class, t.championId);
+            champion = Views.map("userId", t.championId, "displayName", u == null ? null : u.displayName);
+        }
+        return Views.map("id", t.id, "code", t.code, "name", t.name, "capacity", t.capacity, "status", t.status,
+                "ownerId", t.ownerId, "memberCount", members.size(), "members", members, "brackets", brackets,
+                "champion", champion, "createdAt", t.createdAt, "startedAt", t.startedAt, "endedAt", t.endedAt);
     }
 
-    // TODO(TV4): triển khai tournamentViewFor.
     public Map<String,Object> tournamentViewFor(long id,long viewer) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.tournamentViewFor (TV4).");
+        Tournament t = tournament(id);
+        boolean member = findMember(id, viewer) != null;
+        if (!member && t.ownerId != viewer) throw ApiException.missing();
+        Map<String,Object> view = tournamentView(id);
+        view.put("isOwner", t.ownerId == viewer);
+        view.put("isMember", member);
+        return view;
     }
 
-    // TODO(TV4): triển khai tournaments.
     public List<Map<String,Object>> tournaments(long viewer) {
-        throw new ApiException(501, "Chưa triển khai: PersistenceService.tournaments (TV4).");
+        List<Tournament> list = em.createQuery("select t from Tournament t where t.status <> 'HUY' and "
+                + "(t.ownerId = :viewer or t.id in (select m.tournamentId from TournamentMember m where m.userId = :viewer)) "
+                + "order by t.id desc", Tournament.class).setParameter("viewer", viewer).getResultList();
+        List<Map<String,Object>> result = new ArrayList<>();
+        for (Tournament t : list) {
+            long members = em.createQuery("select count(m) from TournamentMember m where m.tournamentId = :id", Long.class)
+                    .setParameter("id", t.id).getSingleResult();
+            result.add(Views.map("id", t.id, "code", t.code, "name", t.name, "capacity", t.capacity, "status", t.status,
+                    "ownerId", t.ownerId, "memberCount", members, "isOwner", t.ownerId == viewer,
+                    "isMember", findMember(t.id, viewer) != null, "championId", t.championId,
+                    "createdAt", t.createdAt));
+        }
+        return result;
     }
+
+    private User activePlayer(long id) {
+        User u = em.find(User.class, id);
+        if (u == null) throw ApiException.missing();
+        if (!"HOAT_DONG".equals(u.status)) throw new ApiException(403, "Tài khoản đang bị khóa.");
+        if (!"USER".equals(u.role)) throw new ApiException(403, "Tài khoản quản trị không tham gia giải đấu.");
+        return u;
+    }
+
+    private Tournament lockTournament(long id) {
+        Tournament t = em.find(Tournament.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (t == null) throw ApiException.missing();
+        return t;
+    }
+
+    private TournamentMember findMember(long tournamentId, long userId) {
+        List<TournamentMember> list = em.createQuery(
+                "select m from TournamentMember m where m.tournamentId = :t and m.userId = :u", TournamentMember.class)
+                .setParameter("t", tournamentId).setParameter("u", userId).getResultList();
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    private void requireWaiting(Tournament t) {
+        long brackets = em.createQuery("select count(b) from Bracket b where b.tournamentId = :id", Long.class)
+                .setParameter("id", t.id).getSingleResult();
+        if (!"CHO".equals(t.status) || brackets > 0) {
+            throw new ApiException(409, "Giải đã bắt đầu hoặc đã kết thúc, không thể thực hiện thao tác này.");
+        }
+    }
+
+    private String newTournamentCode() {
+        for (int attempt = 0; attempt < 30; attempt++) {
+            StringBuilder code = new StringBuilder();
+            for (int i = 0; i < 6; i++) code.append(CODE_ALPHABET.charAt(RANDOM.nextInt(CODE_ALPHABET.length())));
+            long used = em.createQuery("select count(t) from Tournament t where t.code = :c", Long.class)
+                    .setParameter("c", code.toString()).getSingleResult();
+            if (used == 0) return code.toString();
+        }
+        throw new ApiException(500, "Không tạo được mã giải đấu, vui lòng thử lại.");
+    }
+
+    // ---------------------------------------------------------------------
+    // TV4: quản trị
+    // ---------------------------------------------------------------------
 
     public Map<String,Object> adminUsers(int page,int size,Long id,String role,String status,String search) {
-        if (page < 0) throw ApiException.bad("Trang phải bắt đầu từ 0.");
-        if (!PAGE_SIZES.contains(size)) throw ApiException.bad("Kích thước trang chỉ có thể là 0, 10, 25, 50 hoặc 100.");
-        if ((long) page * size > Integer.MAX_VALUE) throw ApiException.bad("Số trang quá lớn.");
-
+        checkPaging(page, size, id, search);
         StringBuilder where = new StringBuilder(" where 1=1");
         Map<String,Object> params = new HashMap<>();
         if (id != null) {
@@ -217,31 +388,26 @@ public class PersistenceService {
             params.put("status", status);
         }
         if (search != null && !search.isBlank()) {
-            String escaped = search.trim().toLowerCase()
-                    .replace("!", "!!").replace("%", "!%").replace("_", "!_");
             where.append(" and (lower(u.username) like :search escape '!'")
                  .append(" or lower(u.displayName) like :search escape '!')");
-            params.put("search", "%" + escaped + "%");
+            params.put("search", likePattern(search));
         }
 
         TypedQuery<Long> countQuery = em.createQuery("select count(u) from User u" + where, Long.class);
-        TypedQuery<User> listQuery = em.createQuery(
-                "select u from User u" + where + " order by u.id asc", User.class);
-        for (Map.Entry<String,Object> p : params.entrySet()) {
-            countQuery.setParameter(p.getKey(), p.getValue());
-            listQuery.setParameter(p.getKey(), p.getValue());
-        }
+        for (Map.Entry<String,Object> p : params.entrySet()) countQuery.setParameter(p.getKey(), p.getValue());
+        long total = countQuery.getSingleResult();
+        int totalPages = totalPagesOf(total, size);
+        int number = clampPage(page, totalPages);
+
+        TypedQuery<User> listQuery = em.createQuery("select u from User u" + where + " order by u.id desc", User.class);
+        for (Map.Entry<String,Object> p : params.entrySet()) listQuery.setParameter(p.getKey(), p.getValue());
         if (size > 0) {
-            listQuery.setFirstResult(page * size);
+            listQuery.setFirstResult(number * size);
             listQuery.setMaxResults(size);
         }
-
         List<Map<String,Object>> items = new ArrayList<>();
         for (User u : listQuery.getResultList()) items.add(Views.self(u));
-        long total = countQuery.getSingleResult();
-        int totalPages = size == 0 ? 1 : (int) ((total + size - 1) / size);
-        return Views.map("items", items, "page", page, "size", size,
-                "totalElements", total, "totalPages", totalPages);
+        return pageMap(items, number, size, total, totalPages);
     }
 
     public void userStatus(long id,String status,long admin) {
@@ -260,10 +426,7 @@ public class PersistenceService {
     }
 
     public Map<String,Object> adminQuestions(int page,int size,Long id,String difficulty,String status,String search) {
-        if (page < 0) throw ApiException.bad("Trang phải bắt đầu từ 0.");
-        if (!PAGE_SIZES.contains(size)) throw ApiException.bad("Kích thước trang chỉ có thể là 0, 10, 25, 50 hoặc 100.");
-        if ((long) page * size > Integer.MAX_VALUE) throw ApiException.bad("Số trang quá lớn.");
-
+        checkPaging(page, size, id, search);
         StringBuilder where = new StringBuilder(" where 1=1");
         Map<String,Object> params = new HashMap<>();
         if (id != null) {
@@ -281,30 +444,26 @@ public class PersistenceService {
             params.put("status", status);
         }
         if (search != null && !search.isBlank()) {
-            String escaped = search.trim().toLowerCase()
-                    .replace("!", "!!").replace("%", "!%").replace("_", "!_");
             where.append(" and lower(q.content) like :search escape '!'");
-            params.put("search", "%" + escaped + "%");
+            params.put("search", likePattern(search));
         }
 
         TypedQuery<Long> countQuery = em.createQuery("select count(q) from Question q" + where, Long.class);
+        for (Map.Entry<String,Object> p : params.entrySet()) countQuery.setParameter(p.getKey(), p.getValue());
+        long total = countQuery.getSingleResult();
+        int totalPages = totalPagesOf(total, size);
+        int number = clampPage(page, totalPages);
+
         TypedQuery<Question> listQuery = em.createQuery(
                 "select q from Question q" + where + " order by q.id desc", Question.class);
-        for (Map.Entry<String,Object> p : params.entrySet()) {
-            countQuery.setParameter(p.getKey(), p.getValue());
-            listQuery.setParameter(p.getKey(), p.getValue());
-        }
+        for (Map.Entry<String,Object> p : params.entrySet()) listQuery.setParameter(p.getKey(), p.getValue());
         if (size > 0) {
-            listQuery.setFirstResult(page * size);
+            listQuery.setFirstResult(number * size);
             listQuery.setMaxResults(size);
         }
-
         List<Map<String,Object>> items = new ArrayList<>();
         for (Question q : listQuery.getResultList()) items.add(Views.adminQuestion(q));
-        long total = countQuery.getSingleResult();
-        int totalPages = size == 0 ? 1 : (int) ((total + size - 1) / size);
-        return Views.map("items", items, "page", page, "size", size,
-                "totalElements", total, "totalPages", totalPages);
+        return pageMap(items, number, size, total, totalPages);
     }
 
     public Question saveQuestion(Long id,Question input) {
@@ -381,12 +540,6 @@ public class PersistenceService {
         return questions.size();
     }
 
-    private static String expressionOf(String content) {
-        if (!PURE_EXPRESSION.matcher(content).matches()) return null;
-        String expression = content.replaceAll("[=?\\s]+$", "");
-        return expression.isEmpty() ? null : expression;
-    }
-
     public Map<String,Object> adminStats() {
         Map<String,Object> users = Views.map(
                 "players", count("select count(u) from User u where u.role = 'USER'"),
@@ -405,6 +558,42 @@ public class PersistenceService {
                 "tournaments", countByStatus("giai_dau"));
     }
 
+    private static void checkPaging(int page, int size, Long id, String search) {
+        if (page < 0) throw ApiException.bad("Trang phải bắt đầu từ 0.");
+        if (!PAGE_SIZES.contains(size)) throw ApiException.bad("Kích thước trang chỉ có thể là 0, 10, 25, 50 hoặc 100.");
+        if (id != null && id <= 0) throw ApiException.bad("ID phải là số dương.");
+        if (search != null && search.length() > MAX_SEARCH_LENGTH) {
+            throw ApiException.bad("Từ khóa tìm kiếm tối đa " + MAX_SEARCH_LENGTH + " ký tự.");
+        }
+    }
+
+    /** % và _ được tìm như ký tự thật, không phải wildcard. */
+    private static String likePattern(String search) {
+        String escaped = search.trim().toLowerCase()
+                .replace("!", "!!").replace("%", "!%").replace("_", "!_");
+        return "%" + escaped + "%";
+    }
+
+    private static int totalPagesOf(long total, int size) {
+        if (size == 0) return total == 0 ? 0 : 1;
+        return (int) ((total + size - 1) / size);
+    }
+
+    private static int clampPage(int page, int totalPages) {
+        return totalPages == 0 ? 0 : Math.min(page, totalPages - 1);
+    }
+
+    private static Map<String,Object> pageMap(List<Map<String,Object>> items, int number, int size, long total, int totalPages) {
+        return Views.map("items", items, "number", number, "size", size, "totalElements", total,
+                "totalPages", totalPages, "first", number == 0, "last", number + 1 >= totalPages);
+    }
+
+    private static String expressionOf(String content) {
+        if (!PURE_EXPRESSION.matcher(content).matches()) return null;
+        String expression = content.replaceAll("[=?\\s]+$", "");
+        return expression.isEmpty() ? null : expression;
+    }
+
     private long count(String jpql) {
         return em.createQuery(jpql, Long.class).getSingleResult();
     }
@@ -413,7 +602,7 @@ public class PersistenceService {
     private Map<String,Long> countByStatus(String table) {
         List<?> rows = em.createNativeQuery(
                 "select trang_thai, count(*) from " + table + " group by trang_thai").getResultList();
-        Map<String,Long> result = new LinkedHashMap<>();
+                Map<String,Long> result = new LinkedHashMap<>();
         for (Object row : rows) {
             Object[] cells = (Object[]) row;
             result.put(String.valueOf(cells[0]), ((Number) cells[1]).longValue());

@@ -55,7 +55,9 @@ function Questions({ token, onChanged }) {
   const load = useCallback(async () => {
     try {
       setError('');
-      setData(await api(`/admin/questions?${query({ page, size, ...applied })}`, token));
+      const result = await api(`/admin/questions?${query({ page, size, ...applied })}`, token);
+      setData(result);
+      if (result.number !== page) setPage(result.number);
     } catch (e) { setError(e.message); }
   }, [token, page, size, applied]);
   useEffect(() => { load(); }, [load]);
@@ -177,7 +179,9 @@ function Users({ token, onChanged }) {
   const load = useCallback(async () => {
     try {
       setError('');
-      setData(await api(`/admin/users?${query({ page, size, ...applied })}`, token));
+      const result = await api(`/admin/users?${query({ page, size, ...applied })}`, token);
+      setData(result);
+      if (result.number !== page) setPage(result.number);
     } catch (e) { setError(e.message); }
   }, [token, page, size, applied]);
   useEffect(() => { load(); }, [load]);

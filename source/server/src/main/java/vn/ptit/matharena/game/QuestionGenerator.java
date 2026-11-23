@@ -6,7 +6,7 @@ import vn.ptit.matharena.entity.Question;
 
 /** Sinh ngân hàng câu hỏi mẫu (biểu thức số nguyên). Đáp án luôn do MathExpression tính. */
 public final class QuestionGenerator {
-    private static final int PER_DIFFICULTY = 60;
+    private static final int PER_DIFFICULTY = 200;
     private static final int MAX_ABS_RESULT = 100_000;
     private static final int MAX_ATTEMPTS = 20_000;
     private static final String[] DIFFICULTIES = {"DE", "TRUNG_BINH", "KHO"};

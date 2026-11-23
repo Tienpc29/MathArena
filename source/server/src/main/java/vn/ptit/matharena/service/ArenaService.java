@@ -202,34 +202,50 @@ public class ArenaService {
         throw new ApiException(501, "Chưa triển khai: ArenaService.matchQueue (TV3).");
     }
 
-    // TODO(TV4): triển khai createTournament.
     public synchronized Map<String,Object> createTournament(long user,String name,int capacity) {
-        throw new ApiException(501, "Chưa triển khai: ArenaService.createTournament (TV4).");
+        Tournament t = store.createTournament(user, name, capacity, clock.instant());
+        return store.tournamentViewFor(t.id, user);
     }
 
-    // TODO(TV4): triển khai joinTournament.
     public synchronized Map<String,Object> joinTournament(long user,String code) {
-        throw new ApiException(501, "Chưa triển khai: ArenaService.joinTournament (TV4).");
+        Tournament t = store.joinTournament(user, code, clock.instant());
+        notifyTournament(t.id);
+        return store.tournamentViewFor(t.id, user);
     }
 
-    // TODO(TV4): triển khai cancelTournament.
     public synchronized void cancelTournament(long user,long id) {
-        throw new ApiException(501, "Chưa triển khai: ArenaService.cancelTournament (TV4).");
+        // Giải bị xóa nên danh sách người nhận được lấy từ kết quả của hàm hủy.
+        List<Long> recipients = store.cancelTournament(id, user);
+        notifyUsers(recipients, id);
     }
 
-    // TODO(TV4): triển khai leaveTournament.
     public synchronized void leaveTournament(long user,long id) {
-        throw new ApiException(501, "Chưa triển khai: ArenaService.leaveTournament (TV4).");
+        // Người rời giải cũng nhận cập nhật, nên lấy danh sách trước khi gỡ đăng ký.
+        List<Long> recipients = tournamentRecipients(id);
+        store.leaveTournament(id, user);
+        notifyUsers(recipients, id);
     }
 
-    // TODO(TV4): triển khai startTournament.
     public synchronized void startTournament(long user,long id) {
-        throw new ApiException(501, "Chưa triển khai: ArenaService.startTournament (TV4).");
+        store.startTournament(id, user, clock.instant());
+        notifyTournament(id);
+        // Các trận ở nhánh đã đủ hai người do bộ lập lịch (TV3) gọi store.readyBrackets() rồi start(...) của TV2.
     }
 
-    // TODO(TV4): triển khai notifyTournament.
     private void notifyTournament(long id) {
-        throw new ApiException(501, "Chưa triển khai: ArenaService.notifyTournament (TV4).");
+        notifyUsers(tournamentRecipients(id), id);
+    }
+
+    private List<Long> tournamentRecipients(long id) {
+        Tournament t = store.tournament(id);
+        LinkedHashSet<Long> recipients = new LinkedHashSet<>();
+        recipients.add(t.ownerId);
+        for (TournamentMember m : store.tournamentMembers(id)) recipients.add(m.userId);
+        return new ArrayList<>(recipients);
+    }
+
+    // TODO(TV3): gửi {"type":"TOURNAMENT_UPDATED","id":tournamentId} tới từng người qua ConnectionHub.send.
+    private void notifyUsers(Collection<Long> users,long tournamentId) {
     }
 
     // TODO(TV3): triển khai scheduledTick.
