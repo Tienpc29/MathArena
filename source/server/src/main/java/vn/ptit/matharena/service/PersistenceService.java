@@ -9,6 +9,7 @@ import vn.ptit.matharena.entity.*;
 import vn.ptit.matharena.game.Rules;
 import vn.ptit.matharena.game.MathExpression;
 import vn.ptit.matharena.dto.ApiException;
+import vn.ptit.matharena.game.TieBreak;
 
 /** Khung nhóm: triển khai các TODO theo docs/PHAN_CONG_CONG_VIEC.md. */
 @Service
@@ -324,7 +325,118 @@ public class PersistenceService {
         }
         return result;
     }
+    // ---------------------------------------------------------------------
+    // TV4: chuyển vòng, phân định hòa, phục hồi nhánh. TV2 gọi các hàm này trong finish/recoverInterrupted.
+    // ---------------------------------------------------------------------
 
+    /** status: WINNER (có winnerId), REMATCH (đấu lại), CONTINUE (cần thêm câu phụ). */
+    public record TieDecision(String status, Long winnerId) {}
+
+    public TieDecision resolveTie(long matchId) {
+        List<Participant> players = em.createQuery(
+                "select p from Participant p where p.matchId = :m order by p.position", Participant.class)
+                .setParameter("m", matchId).getResultList();
+        if (players.size() != 2) throw ApiException.bad("Trận phải có đúng hai người chơi.");
+        List<MatchQuestion> extras = em.createQuery(
+                "select q from MatchQuestion q where q.matchId = :m and q.kind = 'PHU' order by q.orderNumber",
+                MatchQuestion.class).setParameter("m", matchId).getResultList();
+
+        Map<String,Attempt> attempts = new HashMap<>();
+        if (!extras.isEmpty()) {
+            List<Long> ids = extras.stream().map(q -> q.id).toList();
+            for (Attempt a : em.createQuery("select a from Attempt a where a.matchQuestionId in :ids", Attempt.class)
+                    .setParameter("ids", ids).getResultList()) {
+                attempts.put(a.matchQuestionId + ":" + a.userId, a);
+            }
+        }
+        // Chỉ tính các câu phụ mà cả hai người đã được chấm xong, theo thứ tự liên tiếp.
+        List<TieBreak.Answer> first = new ArrayList<>();
+        List<TieBreak.Answer> second = new ArrayList<>();
+        for (MatchQuestion q : extras) {
+            Attempt x = attempts.get(q.id + ":" + players.get(0).userId);
+            Attempt y = attempts.get(q.id + ":" + players.get(1).userId);
+            if (x == null || y == null || !x.scored || !y.scored) break;
+            first.add(answerOf(x));
+            second.add(answerOf(y));
+        }
+        Participant p1 = players.get(0);
+        Participant p2 = players.get(1);
+        TieBreak.Outcome outcome = TieBreak.decide(
+                new TieBreak.Side(first, p1.correctCount, p1.correctTimeNs),
+                new TieBreak.Side(second, p2.correctCount, p2.correctTimeNs));
+        return switch (outcome) {
+            case A -> new TieDecision("WINNER", p1.userId);
+            case B -> new TieDecision("WINNER", p2.userId);
+            case REMATCH -> new TieDecision("REMATCH", null);
+            case CONTINUE -> new TieDecision("CONTINUE", null);
+        };
+    }
+
+    private static TieBreak.Answer answerOf(Attempt a) {
+        boolean correct = Boolean.TRUE.equals(a.correct);
+        long elapsed = a.elapsedNs != null ? a.elapsedNs : Long.MAX_VALUE / 4;
+        return new TieBreak.Answer(correct, elapsed);
+    }
+
+    /** Ghi người thắng của cặp, loại người thua, đưa người thắng lên vòng sau; chung kết thì chốt nhà vô địch. Trả về mã giải để thông báo. */
+    public long advanceBracket(long bracketId,long winnerId,Instant now) {
+        Bracket probe = em.find(Bracket.class, bracketId);
+        if (probe == null) throw ApiException.missing();
+        Tournament t = lockTournament(probe.tournamentId);
+        Bracket b = em.find(Bracket.class, bracketId, LockModeType.PESSIMISTIC_WRITE);
+        if ("HOAN_THANH".equals(b.status)) {
+            if (Long.valueOf(winnerId).equals(b.winnerId)) return t.id;
+            throw new ApiException(409, "Cặp đấu đã có người thắng khác.");
+        }
+        if (!"DANG_DAU".equals(t.status)) throw new ApiException(409, "Giải không còn diễn ra.");
+        Long winner = winnerId;
+        if (!winner.equals(b.playerOne) && !winner.equals(b.playerTwo)) {
+            throw ApiException.bad("Người thắng không thuộc cặp đấu này.");
+        }
+        Long loser = winner.equals(b.playerOne) ? b.playerTwo : b.playerOne;
+        b.winnerId = winner;
+        b.status = "HOAN_THANH";
+        TournamentMember loserMember = loser == null ? null : findMember(t.id, loser);
+        if (loserMember != null) loserMember.status = "BI_LOAI";
+
+        int rounds = t.capacity == 4 ? 2 : 3;
+        if (b.round >= rounds) {
+            t.championId = winner;
+            t.status = "KET_THUC";
+            t.endedAt = now;
+            TournamentMember champion = findMember(t.id, winner);
+            if (champion != null) champion.status = "VO_DICH";
+        } else {
+            List<Bracket> next = em.createQuery("select n from Bracket n where n.tournamentId = :t "
+                    + "and n.round = :r and n.position = :p", Bracket.class)
+                    .setParameter("t", t.id).setParameter("r", b.round + 1)
+                    .setParameter("p", (b.position + 1) / 2).setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                    .getResultList();
+            if (next.isEmpty()) throw new ApiException(500, "Không tìm thấy cặp đấu vòng sau.");
+            if (b.position % 2 == 1) next.get(0).playerOne = winner; else next.get(0).playerTwo = winner;
+        }
+        return t.id;
+    }
+
+    /** Hòa không phân định được: đưa cặp sang chờ đấu lại (dùng câu hỏi mới, lan_thu tăng lên). */
+    public void bracketRematch(long bracketId) {
+        Bracket b = em.find(Bracket.class, bracketId, LockModeType.PESSIMISTIC_WRITE);
+        if (b == null) throw ApiException.missing();
+        if (!"HOAN_THANH".equals(b.status)) b.status = "CHO_DAU_LAI";
+    }
+
+    /** Số lan_thu cho trận tiếp theo của cặp (cột lan_thu có ràng buộc duy nhất theo cặp). */
+    public int nextAttemptNumber(long bracketId) {
+        Number max = em.createQuery("select coalesce(max(m.attemptNumber), 0) from Match m where m.bracketId = :b",
+                Number.class).setParameter("b", bracketId).getSingleResult();
+        return max.intValue() + 1;
+    }
+
+    /** Sau khi khởi động lại: cặp đang đấu bị gián đoạn thì chờ đấu lại; cặp chưa bắt đầu giữ CHO. */
+    public int recoverTournamentBrackets() {
+        return em.createQuery("update Bracket b set b.status = 'CHO_DAU_LAI' where b.status = 'DANG_DAU'")
+                .executeUpdate();
+    }
     private User activePlayer(long id) {
         User u = em.find(User.class, id);
         if (u == null) throw ApiException.missing();
