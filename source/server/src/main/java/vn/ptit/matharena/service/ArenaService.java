@@ -17,6 +17,7 @@ import vn.ptit.matharena.dto.ApiException;
 /** Khung nhóm: triển khai các TODO theo docs/PHAN_CONG_CONG_VIEC.md. */
 @Service
 public class ArenaService {
+    private static final Logger log = LoggerFactory.getLogger(ArenaService.class);
     private final PersistenceService store;
     private final ConnectionHub hub;
     private final ClockSource clock;
@@ -227,9 +228,25 @@ public class ArenaService {
     }
 
     public synchronized void startTournament(long user,long id) {
+        // Thành viên cần trực tuyến. Kiểm tra "không bận" (đang ở trận hoặc hàng chờ khác) thuộc requireFree của TV3.
+        for (TournamentMember m : store.tournamentMembers(id)) {
+            if (!onlineOrUnknown(m.userId)) {
+                throw new ApiException(409, "Có thành viên đang không trực tuyến, chưa thể bắt đầu giải.");
+            }
+        }
         store.startTournament(id, user, clock.instant());
         notifyTournament(id);
         // Các trận ở nhánh đã đủ hai người do bộ lập lịch (TV3) gọi store.readyBrackets() rồi start(...) của TV2.
+    }
+
+    /** ConnectionHub chưa triển khai (501) thì coi như chưa biết, không chặn thao tác. */
+    private boolean onlineOrUnknown(long user) {
+        try {
+            return hub.online(user);
+        } catch (ApiException e) {
+            if (e.status == 501) return true;
+            throw e;
+        }
     }
 
     private void notifyTournament(long id) {
@@ -244,8 +261,17 @@ public class ArenaService {
         return new ArrayList<>(recipients);
     }
 
-    // TODO(TV3): gửi {"type":"TOURNAMENT_UPDATED","id":tournamentId} tới từng người qua ConnectionHub.send.
+    /** Báo TOURNAMENT_UPDATED để client tải lại giải. Lỗi gửi không được làm hỏng thao tác đã lưu. */
     private void notifyUsers(Collection<Long> users,long tournamentId) {
+        for (long user : users) {
+            try {
+                hub.send(user, "TOURNAMENT_UPDATED", Views.map("id", tournamentId));
+            } catch (ApiException e) {
+                if (e.status != 501) log.warn("Không gửi được TOURNAMENT_UPDATED tới {}: {}", user, e.getMessage());
+            } catch (RuntimeException e) {
+                log.warn("Không gửi được TOURNAMENT_UPDATED tới {}: {}", user, e.getMessage());
+            }
+        }
     }
 
     // TODO(TV3): triển khai scheduledTick.
