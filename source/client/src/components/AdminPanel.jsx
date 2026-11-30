@@ -29,15 +29,13 @@ function Pager({ data, page, onPage }) {
 
 function Stats({ stats }) {
   if (!stats) return null;
-  const { users, questions, matches, tournaments } = stats;
-  const list = (obj) => Object.entries(obj || {}).map(([k, v]) => `${k}: ${v}`).join(', ') || 'chưa có';
   return <section>
     <h3>Thống kê</h3>
     <ul>
-      <li>Người chơi: {users.players}; quản trị: {users.admins}; hoạt động: {users.active}; bị khóa: {users.locked}</li>
-      <li>Câu hỏi: {questions.total} (đang dùng {questions.active}, tạm ẩn {questions.hidden}); dễ {questions.easy}, trung bình {questions.medium}, khó {questions.hard}</li>
-      <li>Trận đấu theo trạng thái: {list(matches)}</li>
-      <li>Giải đấu theo trạng thái: {list(tournaments)}</li>
+      <li>Người dùng: {stats.users}</li>
+      <li>Câu hỏi: {stats.questions}</li>
+      <li>Trận đấu: {stats.matches}</li>
+      <li>Giải đấu: {stats.tournaments}</li>
     </ul>
   </section>;
 }

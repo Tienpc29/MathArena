@@ -15,9 +15,10 @@ public class BootstrapService implements ApplicationRunner {
 
     @Override public void run(ApplicationArguments args) {
         // TODO(TV1): tạo Admin bằng cấu hình môi trường khi được yêu cầu.
+        // TV2 + TV4: đối soát trận gián đoạn trước khi nhận người chơi.
+        store.recoverInterrupted();
         // TV4: khởi tạo ngân hàng câu hỏi một lần (chỉ khi bảng cau_hoi đang rỗng).
         store.seedQuestions(QuestionGenerator.generate());
-        // TODO(TV2 + TV4): phục hồi trạng thái gián đoạn trước khi nhận người chơi.
         // Không tạo tài khoản hoặc trận giả khi khởi động.
     }
 }

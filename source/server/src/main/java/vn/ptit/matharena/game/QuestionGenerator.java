@@ -114,7 +114,7 @@ public final class QuestionGenerator {
         Collections.shuffle(list, random);
 
         Question q = new Question();
-        q.content = expression + " = ?";
+        q.content = expression;
         q.optionA = list.get(0);
         q.optionB = list.get(1);
         q.optionC = list.get(2);

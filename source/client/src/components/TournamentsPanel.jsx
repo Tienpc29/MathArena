@@ -11,7 +11,7 @@ function roundLabel(round, capacity) {
   return 'Tứ kết';
 }
 
-function Detail({ token, id, onChanged, onClose }) {
+function Detail({ token, id, me, onChanged, onClose }) {
   const [view, setView] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -38,9 +38,12 @@ function Detail({ token, id, onChanged, onClose }) {
 
   if (!view) return <div>{error ? <p role="alert" className="error">{error}</p> : <p className="muted">Đang tải…</p>}</div>;
 
-  const names = Object.fromEntries(view.members.map((m) => [m.userId, m.displayName]));
-  const nameOf = (userId) => (userId ? names[userId] || `#${userId}` : '—');
-  const rounds = [...new Set(view.brackets.map((b) => b.round))].sort((a, b) => a - b);
+  const players = view.players || [];
+  const isOwner = view.ownerId === me;
+  const isMember = players.some((p) => p.user.id === me);
+  const names = Object.fromEntries(players.map((p) => [p.user.id, p.user.displayName]));
+  const nameOf = (user) => (user ? user.displayName : '—');
+  const rounds = [...new Set((view.brackets || []).map((b) => b.round))].sort((a, b) => a - b);
   const waiting = view.status === 'CHO';
 
   return <div>
@@ -50,23 +53,23 @@ function Detail({ token, id, onChanged, onClose }) {
       <button type="button" onClick={load}>Tải lại</button>
     </div>
     {error && <p role="alert" className="error">{error}</p>}
-    <p>Mã tham gia: <strong>{view.code}</strong> · {STATUS[view.status] || view.status} · {view.memberCount}/{view.capacity} người</p>
+    <p>Mã tham gia: <strong>{view.code}</strong> · {STATUS[view.status] || view.status} · {players.length}/{view.capacity} người</p>
     {view.champion && <p><strong>Nhà vô địch: {view.champion.displayName}</strong></p>}
 
     <div className="toolbar">
-      {waiting && view.isOwner && <>
-        <button type="button" disabled={busy || view.memberCount < view.capacity}
+      {waiting && isOwner && <>
+        <button type="button" disabled={busy || players.length < view.capacity}
           onClick={() => act('start', null, false)}>Bắt đầu giải</button>
         <button type="button" disabled={busy}
           onClick={() => act('cancel', 'Hủy giải? Toàn bộ đăng ký sẽ bị xóa.', true)}>Hủy giải</button>
       </>}
-      {waiting && !view.isOwner && view.isMember &&
+      {waiting && !isOwner && isMember &&
         <button type="button" disabled={busy} onClick={() => act('leave', 'Rời giải này?', true)}>Rời giải</button>}
     </div>
 
     <h4>Thành viên</h4>
-    <ol>{view.members.map((m) => <li key={m.userId}>{m.displayName} (Elo {m.rating})
-      {m.userId === view.ownerId ? ' · chủ giải' : ''}</li>)}</ol>
+    <ol>{players.map((p) => <li key={p.user.id}>{p.user.displayName} (Elo {p.user.rating})
+      {p.user.id === view.ownerId ? ' · chủ giải' : ''}</li>)}</ol>
 
     {rounds.length > 0 && <>
       <h4>Nhánh đấu</h4>
@@ -74,7 +77,7 @@ function Detail({ token, id, onChanged, onClose }) {
         <strong>{roundLabel(round, view.capacity)}</strong>
         <ul>{view.brackets.filter((b) => b.round === round).map((b) => <li key={b.id}>
           {nameOf(b.playerOne)} vs {nameOf(b.playerTwo)}
-          {b.winnerId ? ` → thắng: ${nameOf(b.winnerId)}` : ''} ({BRACKET_STATUS[b.status] || b.status})
+          {b.winnerId ? ` → thắng: ${names[b.winnerId] || `#${b.winnerId}`}` : ''} ({BRACKET_STATUS[b.status] || b.status})
         </li>)}</ul>
       </div>)}
     </>}
@@ -83,6 +86,7 @@ function Detail({ token, id, onChanged, onClose }) {
 
 export default function TournamentsPanel({ token }) {
   const [list, setList] = useState([]);
+  const [me, setMe] = useState(null);
   const [selected, setSelected] = useState(null);
   const [name, setName] = useState('');
   const [capacity, setCapacity] = useState(4);
@@ -94,7 +98,9 @@ export default function TournamentsPanel({ token }) {
     if (!token) return;
     try {
       setError('');
-      setList(await api('/tournaments', token));
+      const [profile, tournaments] = await Promise.all([api('/me', token), api('/tournaments', token)]);
+      setMe(profile.user.id);
+      setList(tournaments);
     } catch (e) { setError(e.message); }
   }, [token]);
   useEffect(() => { load(); }, [load]);
@@ -129,7 +135,8 @@ export default function TournamentsPanel({ token }) {
     finally { setBusy(false); }
   }
 
-  if (selected) return <Detail token={token} id={selected} onChanged={load} onClose={() => { setSelected(null); load(); }} />;
+  if (selected) return <Detail token={token} id={selected} me={me} onChanged={load}
+    onClose={() => { setSelected(null); load(); }} />;
 
   return <div>
     <h2>Giải đấu</h2>
@@ -149,7 +156,7 @@ export default function TournamentsPanel({ token }) {
     {list.length === 0 && <p className="muted">Bạn chưa tham gia giải nào.</p>}
     <ul>{list.map((t) => <li key={t.id}>
       <button type="button" onClick={() => setSelected(t.id)}>{t.name}</button>{' '}
-      {STATUS[t.status] || t.status} · {t.memberCount}/{t.capacity} người · mã {t.code}{t.isOwner ? ' · chủ giải' : ''}
+      {STATUS[t.status] || t.status} · {(t.players || []).length}/{t.capacity} người · mã {t.code}{t.ownerId === me ? ' · chủ giải' : ''}
     </li>)}</ul>
   </div>;
 }
