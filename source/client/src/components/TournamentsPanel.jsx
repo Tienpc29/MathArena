@@ -1,162 +1,64 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../api';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Plus, Radio, Swords, Trophy } from 'lucide-react';
+import { Avatar, Button, Empty, PageTitle, Spinner } from './Common';
 
-const STATUS = { CHO: 'Đang chờ', DANG_DAU: 'Đang diễn ra', KET_THUC: 'Đã kết thúc', HUY: 'Đã hủy' };
-const BRACKET_STATUS = { CHO: 'Chờ', DANG_DAU: 'Đang đấu', CHO_DAU_LAI: 'Chờ đấu lại', HOAN_THANH: 'Hoàn thành' };
+const statuses = { CHO: 'Đang chờ', DANG_DAU: 'Đang thi đấu', KET_THUC: 'Đã kết thúc', HUY: 'Đã hủy', CHO_DAU_LAI: 'Chờ đấu lại', HOAN_THANH: 'Hoàn thành' };
 
-function roundLabel(round, capacity) {
-  const total = capacity === 4 ? 2 : 3;
-  if (round === total) return 'Chung kết';
-  if (round === total - 1) return 'Bán kết';
-  return 'Tứ kết';
-}
-
-function Detail({ token, id, me, onChanged, onClose }) {
-  const [view, setView] = useState(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      setError('');
-      setView(await api(`/tournaments/${id}`, token));
-    } catch (e) { setError(e.message); }
-  }, [id, token]);
-  useEffect(() => { load(); }, [load]);
-
-  async function act(action, confirmText, closeAfter) {
-    if (confirmText && !window.confirm(confirmText)) return;
-    setBusy(true);
-    try {
-      setError('');
-      await api(`/tournaments/${id}/${action}`, token, { method: 'POST' });
-      onChanged();
-      if (closeAfter) onClose(); else await load();
-    } catch (e) { setError(e.message); }
-    finally { setBusy(false); }
+export default function TournamentsPanel({ request, user, action, busy, version }) {
+  const [rows, setRows] = useState(null), [selected, setSelected] = useState(null), [error, setError] = useState(''), [code, setCode] = useState('');
+  const reload = useCallback(() => request('/tournaments').then(items => setRows(items.filter(item => item.status !== 'HUY'))).catch(err => setError(err.message)), [request]);
+  useEffect(() => { reload(); const timer = setInterval(reload, 5000); return () => clearInterval(timer); }, [reload, version]);
+  const tournament = rows?.find(item => item.id === selected);
+  async function create(event) {
+    event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget));
+    await action(async () => {
+      const created = await request('/tournaments', { method: 'POST', body: { name: values.name, capacity: Number(values.capacity) } });
+      await request('/tournaments/join', { method: 'POST', body: { code: created.code } });
+      await reload(); setSelected(created.id);
+    });
   }
-
-  if (!view) return <div>{error ? <p role="alert" className="error">{error}</p> : <p className="muted">Đang tải…</p>}</div>;
-
-  const players = view.players || [];
-  const isOwner = view.ownerId === me;
-  const isMember = players.some((p) => p.user.id === me);
-  const names = Object.fromEntries(players.map((p) => [p.user.id, p.user.displayName]));
-  const nameOf = (user) => (user ? user.displayName : '—');
-  const rounds = [...new Set((view.brackets || []).map((b) => b.round))].sort((a, b) => a - b);
-  const waiting = view.status === 'CHO';
-
-  return <div>
-    <div className="toolbar">
-      <h3>{view.name}</h3>
-      <button type="button" onClick={onClose}>Đóng</button>
-      <button type="button" onClick={load}>Tải lại</button>
-    </div>
-    {error && <p role="alert" className="error">{error}</p>}
-    <p>Mã tham gia: <strong>{view.code}</strong> · {STATUS[view.status] || view.status} · {players.length}/{view.capacity} người</p>
-    {view.champion && <p><strong>Nhà vô địch: {view.champion.displayName}</strong></p>}
-
-    <div className="toolbar">
-      {waiting && isOwner && <>
-        <button type="button" disabled={busy || players.length < view.capacity}
-          onClick={() => act('start', null, false)}>Bắt đầu giải</button>
-        <button type="button" disabled={busy}
-          onClick={() => act('cancel', 'Hủy giải? Toàn bộ đăng ký sẽ bị xóa.', true)}>Hủy giải</button>
-      </>}
-      {waiting && !isOwner && isMember &&
-        <button type="button" disabled={busy} onClick={() => act('leave', 'Rời giải này?', true)}>Rời giải</button>}
-    </div>
-
-    <h4>Thành viên</h4>
-    <ol>{players.map((p) => <li key={p.user.id}>{p.user.displayName} (Elo {p.user.rating})
-      {p.user.id === view.ownerId ? ' · chủ giải' : ''}</li>)}</ol>
-
-    {rounds.length > 0 && <>
-      <h4>Nhánh đấu</h4>
-      {rounds.map((round) => <div key={round}>
-        <strong>{roundLabel(round, view.capacity)}</strong>
-        <ul>{view.brackets.filter((b) => b.round === round).map((b) => <li key={b.id}>
-          {nameOf(b.playerOne)} vs {nameOf(b.playerTwo)}
-          {b.winnerId ? ` → thắng: ${names[b.winnerId] || `#${b.winnerId}`}` : ''} ({BRACKET_STATUS[b.status] || b.status})
-        </li>)}</ul>
-      </div>)}
+  async function join(value) {
+    await action(async () => { const joined = await request('/tournaments/join', { method: 'POST', body: { code: value } }); await reload(); setSelected(joined.id); });
+  }
+  async function exitTournament(cancel) {
+    if(cancel && !confirm('Hủy giải đấu này? Giải và danh sách đăng ký sẽ được xóa.'))return;
+    await action(async () => {
+      await request(`/tournaments/${tournament.id}/${cancel ? 'cancel' : 'leave'}`, { method: 'POST' });
+      await reload();
+      setSelected(null);
+    });
+  }
+  return <>
+    {error && <p className="error-text">{error}</p>}
+    {tournament ? <>
+      <PageTitle title={tournament.name} />
+      <button className="text-button" onClick={() => setSelected(null)}><ArrowLeft size={16} />Giải đấu đã tham gia</button>
+      <section className="tournament-overview">
+        <div><span className="eyebrow">MÃ GIẢI</span><h2>{tournament.code}</h2><span className="tag">{statuses[tournament.status]}</span></div>
+        <div className="tournament-members">{tournament.players.map(player => <span className="member-chip" key={player.user.id}><Avatar user={player.user} />{player.user.displayName}</span>)}<span className="muted">{tournament.players.length}/{tournament.capacity} người</span></div>
+        {tournament.status === 'CHO' && <div className="tournament-buttons">{tournament.ownerId === user.id ? <>
+          <Button disabled={busy || tournament.players.length !== tournament.capacity} onClick={() => action(async () => { await request(`/tournaments/${tournament.id}/start`, { method: 'POST' }); await reload(); })}>Bắt đầu giải<Swords size={17} /></Button>
+          <Button className="danger" disabled={busy} onClick={() => exitTournament(true)}>Hủy giải đấu</Button>
+        </> : <Button className="danger" disabled={busy} onClick={() => exitTournament(false)}>Rời giải đấu</Button>}</div>}
+      </section>
+      {tournament.champion && <div className="champion-banner"><Trophy size={34} /><div><span className="eyebrow">NHÀ VÔ ĐỊCH</span><h2>{tournament.champion.displayName}</h2></div></div>}
+      {tournament.brackets.length ? <div className="bracket-board">{Array.from({ length: tournament.capacity === 8 ? 3 : 2 }, (_, index) => index + 1).map(round => <section className="bracket-round" key={round}>
+        <h3>{round === (tournament.capacity === 8 ? 3 : 2) ? 'Chung kết' : round === 1 && tournament.capacity === 8 ? 'Tứ kết' : 'Bán kết'}</h3>
+        <div>{tournament.brackets.filter(bracket => bracket.round === round).map(bracket => <article className="bracket-match" key={bracket.id}>
+          <span className="bracket-status">CẶP {bracket.position} · {statuses[bracket.status]}</span>
+          {[bracket.playerOne, bracket.playerTwo].map((player, index) => <div className={player?.id === bracket.winnerId ? 'bracket-winner' : ''} key={index}><span>{player?.displayName || 'Chờ kết quả vòng trước'}</span>{player?.id === bracket.winnerId && <Check size={15} />}</div>)}
+        </article>)}</div>
+      </section>)}</div> : <Empty icon={Swords}>{tournament.status === 'HUY' ? 'Giải đấu đã được chủ giải hủy.' : 'Nhánh đấu sẽ xuất hiện khi chủ giải bắt đầu.'}</Empty>}
+      {tournament.status !== 'HUY' && <div className="rules-note"><Radio size={19} /><p>Giữ trang mở để duy trì kết nối. Trận tự bắt đầu khi đủ hai người trực tuyến và không ở phòng/trận khác. Câu phụ phân định tối đa 5 câu trước khi xét tiêu chí phụ.</p></div>}
+    </> : <>
+      <div className="lower-grid tournament-forms">
+        <section className="join-panel"><h3>Tạo 1 giải đấu</h3>
+          <form onSubmit={create}><label>Tên giải<input name="name" required maxLength={120} placeholder="Ví dụ: Thử thách cuối tuần" /></label><label>Quy mô<select name="capacity" aria-label="Quy mô giải đấu"><option value="4">4 người · Bán kết & chung kết</option><option value="8">8 người · Tứ kết đến chung kết</option></select></label><Button disabled={busy}>Tạo và tham gia giải<Plus size={17} /></Button></form>
+        </section>
+        <section className="join-panel"><h3>Nhập mã giải đấu</h3><form className="inline-form" onSubmit={event => { event.preventDefault(); join(code); }}><input aria-label="Mã giải" value={code} onChange={event => setCode(event.target.value.toUpperCase())} required maxLength={12} placeholder="Mã giải đấu" /><Button disabled={busy}>Tham gia<ArrowRight size={16} /></Button></form></section>
+      </div>
+      <div className="section-heading"><h2>Giải đấu đã tham gia</h2></div>
+      {!rows ? <Spinner /> : !rows.length ? <Empty icon={Trophy}>Bạn chưa tham gia giải đấu nào. Nhập mã hoặc tạo và tham gia một giải.</Empty> : <div className="tournament-list">{rows.map(item => <button key={item.id} onClick={() => setSelected(item.id)}><Trophy size={25} /><div><strong>{item.name}</strong><span>{item.players.length}/{item.capacity} người · {statuses[item.status]}</span></div><ArrowUpRight size={19} /></button>)}</div>}
     </>}
-  </div>;
-}
-
-export default function TournamentsPanel({ token }) {
-  const [list, setList] = useState([]);
-  const [me, setMe] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [name, setName] = useState('');
-  const [capacity, setCapacity] = useState(4);
-  const [code, setCode] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!token) return;
-    try {
-      setError('');
-      const [profile, tournaments] = await Promise.all([api('/me', token), api('/tournaments', token)]);
-      setMe(profile.user.id);
-      setList(tournaments);
-    } catch (e) { setError(e.message); }
-  }, [token]);
-  useEffect(() => { load(); }, [load]);
-
-  if (!token) return <p className="muted">Cần đăng nhập để dùng phần giải đấu.</p>;
-
-  // Tạo giải rồi đăng ký người tạo (API tạo giải không tự đăng ký chủ giải).
-  async function create(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      setError('');
-      const created = await api('/tournaments', token, { method: 'POST', body: { name, capacity } });
-      await api('/tournaments/join', token, { method: 'POST', body: { code: created.code } });
-      setName('');
-      await load();
-      setSelected(created.id);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function join(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      setError('');
-      const joined = await api('/tournaments/join', token, { method: 'POST', body: { code: code.trim() } });
-      setCode('');
-      await load();
-      setSelected(joined.id);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  if (selected) return <Detail token={token} id={selected} me={me} onChanged={load}
-    onClose={() => { setSelected(null); load(); }} />;
-
-  return <div>
-    <h2>Giải đấu</h2>
-    {error && <p role="alert" className="error">{error}</p>}
-    <form className="toolbar" onSubmit={create}>
-      <input required maxLength={120} placeholder="Tên giải" value={name} onChange={(e) => setName(e.target.value)} />
-      <select value={capacity} onChange={(e) => setCapacity(Number(e.target.value))}>
-        <option value={4}>4 người</option><option value={8}>8 người</option>
-      </select>
-      <button type="submit" disabled={busy}>Tạo và tham gia giải</button>
-    </form>
-    <form className="toolbar" onSubmit={join}>
-      <input required maxLength={12} placeholder="Nhập mã giải" value={code} onChange={(e) => setCode(e.target.value)} />
-      <button type="submit" disabled={busy}>Tham gia</button>
-      <button type="button" onClick={load}>Tải lại</button>
-    </form>
-    {list.length === 0 && <p className="muted">Bạn chưa tham gia giải nào.</p>}
-    <ul>{list.map((t) => <li key={t.id}>
-      <button type="button" onClick={() => setSelected(t.id)}>{t.name}</button>{' '}
-      {STATUS[t.status] || t.status} · {(t.players || []).length}/{t.capacity} người · mã {t.code}{t.ownerId === me ? ' · chủ giải' : ''}
-    </li>)}</ul>
-  </div>;
+  </>;
 }

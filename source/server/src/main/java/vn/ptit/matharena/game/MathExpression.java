@@ -1,179 +1,23 @@
 package vn.ptit.matharena.game;
-import vn.ptit.matharena.dto.ApiException;
 
-/**
- * Tính giá trị biểu thức số nguyên gồm: số nguyên không âm, + - * /, dấu ngoặc,
- * dấu âm/dương một ngôi. Phép chia phải chia hết, kết quả và mọi bước trung gian
- * phải nằm trong phạm vi int. Biểu thức sai thì ném ApiException 400.
- */
+/** Small deterministic integer parser; never executes JavaScript or arbitrary code. */
 public final class MathExpression {
-    private static final int MAX_LENGTH = 200;
-    private static final int MAX_DEPTH = 50;
-
-    private final String text;
-    private int pos;
-    private int depth;
-
-    private MathExpression(String text) {
-        this.text = text;
+    private final String text;private int position,depth;
+    private MathExpression(String expression){text=expression.replace('×','*').replace('÷','/').replace('−','-').replaceAll("\\s*=\\s*\\?\\s*$","").replaceAll("\\s+","");}
+    public static int evaluate(String expression){
+        if(expression==null||expression.length()>2000)throw new IllegalArgumentException("Invalid expression length");
+        MathExpression parser=new MathExpression(expression);long result=parser.expression();
+        if(parser.position!=parser.text.length()||result<Integer.MIN_VALUE||result>Integer.MAX_VALUE)throw new IllegalArgumentException("Invalid integer expression");return (int)result;
     }
-
-    public static int evaluate(String expression) {
-        if (expression == null || expression.isBlank()) {
-            throw invalid("Biểu thức không được để trống");
-        }
-        String normalized = expression.trim()
-                .replace('×', '*')
-                .replace('÷', '/')
-                .replace('−', '-');
-        if (normalized.length() > MAX_LENGTH) {
-            throw invalid("Biểu thức quá dài");
-        }
-        MathExpression parser = new MathExpression(normalized);
-        int value = parser.parseExpression();
-        parser.skipSpaces();
-        if (parser.pos != parser.text.length()) {
-            throw invalid("Ký tự không hợp lệ tại vị trí " + parser.pos);
-        }
-        return value;
+    private long expression(){long value=term();while(has('+')||has('-')){char op=text.charAt(position++);long right=term();value=op=='+'?Math.addExact(value,right):Math.subtractExact(value,right);}return value;}
+    private long term(){long value=factor();while(has('*')||has('/')){char op=text.charAt(position++);long right=factor();if(op=='*')value=Math.multiplyExact(value,right);else{if(right==0||value%right!=0||(value==Long.MIN_VALUE&&right==-1))throw new IllegalArgumentException("Division must produce an integer");value/=right;}}return value;}
+    private long factor(){
+        if(++depth>32)throw new IllegalArgumentException("Expression is too deeply nested");long value;
+        if(has('+')){position++;value=factor();}
+        else if(has('-')){position++;value=Math.negateExact(factor());}
+        else if(has('(')){position++;value=expression();if(!has(')'))throw new IllegalArgumentException("Missing parenthesis");position++;}
+        else{int start=position;value=0;while(position<text.length()&&Character.isDigit(text.charAt(position))){char digit=text.charAt(position++);if(digit<'0'||digit>'9')throw new IllegalArgumentException("Invalid digit");value=Math.addExact(Math.multiplyExact(value,10),digit-'0');}if(position==start)throw new IllegalArgumentException("Expected number");}
+        depth--;return value;
     }
-
-    // expression = term (('+' | '-') term)*
-    private int parseExpression() {
-        int value = parseTerm();
-        while (true) {
-            skipSpaces();
-            if (match('+')) {
-                value = add(value, parseTerm());
-            } else if (match('-')) {
-                value = subtract(value, parseTerm());
-            } else {
-                return value;
-            }
-        }
-    }
-
-    // term = unary (('*' | '/') unary)*
-    private int parseTerm() {
-        int value = parseUnary();
-        while (true) {
-            skipSpaces();
-            if (match('*')) {
-                value = multiply(value, parseUnary());
-            } else if (match('/')) {
-                value = divide(value, parseUnary());
-            } else {
-                return value;
-            }
-        }
-    }
-
-    // unary = ('+' | '-') unary | primary
-    private int parseUnary() {
-        skipSpaces();
-        if (match('+')) {
-            return parseUnary();
-        }
-        if (match('-')) {
-            return negate(parseUnary());
-        }
-        return parsePrimary();
-    }
-
-    // primary = number | '(' expression ')'
-    private int parsePrimary() {
-        skipSpaces();
-        if (match('(')) {
-            if (++depth > MAX_DEPTH) {
-                throw invalid("Biểu thức lồng ngoặc quá sâu");
-            }
-            int value = parseExpression();
-            skipSpaces();
-            if (!match(')')) {
-                throw invalid("Thiếu dấu đóng ngoặc");
-            }
-            depth--;
-            return value;
-        }
-        return parseNumber();
-    }
-
-    private int parseNumber() {
-        skipSpaces();
-        int start = pos;
-        while (pos < text.length() && text.charAt(pos) >= '0' && text.charAt(pos) <= '9') {
-            pos++;
-        }
-        if (start == pos) {
-            throw invalid("Thiếu số tại vị trí " + start);
-        }
-        try {
-            return Integer.parseInt(text.substring(start, pos));
-        } catch (NumberFormatException e) {
-            throw invalid("Số quá lớn");
-        }
-    }
-
-    private boolean match(char expected) {
-        if (pos < text.length() && text.charAt(pos) == expected) {
-            pos++;
-            return true;
-        }
-        return false;
-    }
-
-    private void skipSpaces() {
-        while (pos < text.length() && Character.isWhitespace(text.charAt(pos))) {
-            pos++;
-        }
-    }
-
-    private static int add(int a, int b) {
-        try {
-            return Math.addExact(a, b);
-        } catch (ArithmeticException e) {
-            throw invalid("Kết quả vượt giới hạn số nguyên");
-        }
-    }
-
-    private static int subtract(int a, int b) {
-        try {
-            return Math.subtractExact(a, b);
-        } catch (ArithmeticException e) {
-            throw invalid("Kết quả vượt giới hạn số nguyên");
-        }
-    }
-
-    private static int multiply(int a, int b) {
-        try {
-            return Math.multiplyExact(a, b);
-        } catch (ArithmeticException e) {
-            throw invalid("Kết quả vượt giới hạn số nguyên");
-        }
-    }
-
-    private static int negate(int a) {
-        try {
-            return Math.negateExact(a);
-        } catch (ArithmeticException e) {
-            throw invalid("Kết quả vượt giới hạn số nguyên");
-        }
-    }
-
-    private static int divide(int a, int b) {
-        if (b == 0) {
-            throw invalid("Không thể chia cho 0");
-        }
-        if (a % b != 0) {
-            throw invalid("Phép chia phải chia hết");
-        }
-        if (a == Integer.MIN_VALUE && b == -1) {
-            throw invalid("Kết quả vượt giới hạn số nguyên");
-        }
-        return a / b;
-    }
-
-    private static ApiException invalid(String message) {
-        return new ApiException(400, "Biểu thức không hợp lệ: " + message);
-    }
+    private boolean has(char ch){return position<text.length()&&text.charAt(position)==ch;}
 }

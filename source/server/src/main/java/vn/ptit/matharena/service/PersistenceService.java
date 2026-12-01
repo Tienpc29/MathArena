@@ -267,11 +267,4 @@ public class PersistenceService {
     }
     public void hideQuestion(long id){Question q=em.find(Question.class,id);if(q==null)throw ApiException.missing();q.status="TAM_AN";q.updatedAt=Instant.now();}
     public Map<String,Object> adminStats(){return Views.map("users",em.createQuery("select count(u) from User u").getSingleResult(),"questions",em.createQuery("select count(q) from Question q").getSingleResult(),"matches",em.createQuery("select count(m) from Match m").getSingleResult(),"tournaments",em.createQuery("select count(t) from Tournament t").getSingleResult());}
-    /** TV4: nạp ngân hàng câu hỏi ban đầu; chỉ chạy khi bảng cau_hoi đang rỗng. */
-    public int seedQuestions(List<Question> questions){
-        Long existing=em.createQuery("select count(q) from Question q",Long.class).getSingleResult();
-        if(existing>0)return 0;
-        for(Question q:questions)saveQuestion(null,q);
-        return questions.size();
-    }
 }
