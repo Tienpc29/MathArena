@@ -1,6 +1,6 @@
 # Math Arena — Đấu trường trí tuệ
 
-Ứng dụng giải toán đối kháng trực tuyến của **Nhóm 09 — PTIT**, sử dụng React, Java 17, Spring Boot và MySQL. Client giao tiếp với server bằng REST API và WebSocket trên TCP. Server quyết định câu hỏi, thời hạn, đáp án, điểm và kết quả.
+Ứng dụng giải toán đối kháng trực tuyến của **Nhóm 08 — PTIT**, sử dụng React, Java 17, Spring Boot và MySQL. Client giao tiếp với server bằng REST API và WebSocket trên TCP. Server quyết định câu hỏi, thời hạn, đáp án, điểm và kết quả.
 
 Giao diện dành cho máy tính, với chiều rộng nội dung tối thiểu 1024 px.
 
