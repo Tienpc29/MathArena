@@ -8,8 +8,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
 public class MathArenaApplication {
-
-  public static void main(String[] args) {
-    SpringApplication.run(MathArenaApplication.class, args);
-  }
+    public static void main(String[] args) {
+        SpringApplication.run(MathArenaApplication.class, args);
+    }
 }

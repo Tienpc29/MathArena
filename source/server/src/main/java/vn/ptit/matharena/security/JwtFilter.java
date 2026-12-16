@@ -13,47 +13,30 @@ import vn.ptit.matharena.repository.UserRepository;
 
 @Component
 public class JwtFilter extends OncePerRequestFilter {
+    private final JwtService tokens;
+    private final UserRepository users;
 
-  private final JwtService tokens;
-  private final UserRepository users;
-
-  public JwtFilter(JwtService tokens, UserRepository users) {
-    this.tokens = tokens;
-    this.users = users;
-  }
-
-  @Override
-  protected void doFilterInternal(
-    HttpServletRequest request,
-    HttpServletResponse response,
-    FilterChain chain
-  ) throws ServletException, IOException {
-    String auth = request.getHeader("Authorization");
-    if (auth != null && auth.startsWith("Bearer ")) {
-      JwtService.Claims claims = tokens.verify(auth.substring(7));
-      if (claims != null) users
-        .findById(claims.userId())
-        .filter(
-          u ->
-            "HOAT_DONG".equals(u.status) &&
-            u.authVersion == claims.authVersion()
-        )
-        .ifPresent(u -> {
-          var principal = new PlayerPrincipal(
-            u.id,
-            u.username,
-            u.role,
-            u.authVersion
-          );
-          SecurityContextHolder.getContext().setAuthentication(
-            new UsernamePasswordAuthenticationToken(
-              principal,
-              null,
-              List.of(new SimpleGrantedAuthority("ROLE_" + u.role))
-            )
-          );
-        });
+    public JwtFilter(JwtService tokens, UserRepository users) {
+        this.tokens = tokens;
+        this.users = users;
     }
-    chain.doFilter(request, response);
-  }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+            throws ServletException, IOException {
+        String auth = request.getHeader("Authorization");
+        if (auth != null && auth.startsWith("Bearer ")) {
+            JwtService.Claims claims = tokens.verify(auth.substring(7));
+            if (claims != null)
+                users.findById(claims.userId())
+                        .filter(u -> "HOAT_DONG".equals(u.status) && u.authVersion == claims.authVersion())
+                        .ifPresent(u -> {
+                            var principal = new PlayerPrincipal(u.id, u.username, u.role, u.authVersion);
+                            SecurityContextHolder.getContext()
+                                    .setAuthentication(new UsernamePasswordAuthenticationToken(principal, null,
+                                            List.of(new SimpleGrantedAuthority("ROLE_" + u.role))));
+                        });
+        }
+        chain.doFilter(request, response);
+    }
 }
